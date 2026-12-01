@@ -349,6 +349,7 @@ impl OpenCADStudio {
             "CREATEDETACHEDGRADINGSURF" => self.start_detached_grading_surface(),
             "CORRIDOREXTRACTSURFACES" => self.start_corridor_extract(),
             "CREATECROPSURFACE" => self.start_crop_surface(),
+            "CREATESURFACEGRIDFROMDEM" => return Some(self.start_dem_surface()),
             "CREATEBLOCKSFROMPOINTS" => self.open_point_blocks(),
             "REPLACELEGACYPOINTBLOCKS" => self.start_legacy_points(),
             // Needs the drawing's coordinate system (refused without one).
