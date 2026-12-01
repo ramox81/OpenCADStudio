@@ -101,7 +101,7 @@ impl OpenCADStudio {
                 p.x - cube_tile.x,
                 p.y - cube_tile.y,
                 cube_tile.width,
-                self.render_menu.navvcube_opacity,
+                self.prefs.navvcube_opacity,
             ),
         );
 
@@ -1417,7 +1417,7 @@ impl OpenCADStudio {
                 height: vp_size.1,
             };
             let cursor_world = self.cursor_model_point(i, &edit_cam, p, bounds);
-            let (gx, gy, adaptive) = (self.grid_spacing_x, self.grid_spacing_y, self.prefs.grid_adaptive);
+            let (gx, gy, adaptive) = (self.prefs.grid_spacing_x, self.prefs.grid_spacing_y, self.prefs.grid_adaptive);
             let visible_step = |distance: f32, fov_y: f32| {
                 let (sx, sy) = crate::ui::overlay::compute_grid_steps(
                     gx, gy, distance, fov_y, bounds, adaptive,
@@ -1533,7 +1533,7 @@ impl OpenCADStudio {
                     && !command.is_selection_gathering()
                     && !command.drag_selection().is_some_and(|c| c.window_corner_pick())
                     && !command.wants_raw_point()
-                    && command.cursor_axis().is_none()
+                    && command.cursor_constraint().and_then(|c| c.cursor_axis()).is_none()
             })
             && !self.keys.shift_down
             && self.keys.angle_override.is_none()
@@ -1576,7 +1576,7 @@ impl OpenCADStudio {
             // unlike a point-only rubber band. Cap it to the same 60 Hz
             // preview budget rather than running full snapping each event.
             let refresh_replacement_preview = self.tabs[i].active_cmd.as_ref().is_some_and(|cmd| {
-                !cmd.preview_hidden_handles().is_empty() || cmd.block_parameter_test().and_then(|c| c.block_parameter_target()).is_some()
+                !cmd.preview_extras().map_or(&[][..], |c| c.preview_hidden_handles()).is_empty() || cmd.block_parameter_test().and_then(|c| c.block_parameter_target()).is_some()
             }) && (run_live_preview
                 || self
                     .snap_ui.snap_dwell
@@ -1764,7 +1764,7 @@ impl OpenCADStudio {
                     let uses_command_cursor_plane = self.tabs[i]
                         .active_cmd
                         .as_ref()
-                        .and_then(|command| command.cursor_plane())
+                        .and_then(|command| command.cursor_constraint().and_then(|c| c.cursor_plane()))
                         .is_some();
                     if !uses_command_cursor_plane {
                         let mut drafted_elevation = false;
@@ -1856,7 +1856,7 @@ impl OpenCADStudio {
             // content), so snap / hit-test / preview run exactly like the
             // main model view — no paper projection, tracks pan/zoom/twist.
             let cursor_world = self.cursor_model_point(i, &edit_cam, p, bounds);
-            let (gx, gy, adaptive) = (self.grid_spacing_x, self.grid_spacing_y, self.prefs.grid_adaptive);
+            let (gx, gy, adaptive) = (self.prefs.grid_spacing_x, self.prefs.grid_spacing_y, self.prefs.grid_adaptive);
             let visible_step = |distance: f32, fov_y: f32| {
                 let (sx, sy) = crate::ui::overlay::compute_grid_steps(
                     gx, gy, distance, fov_y, bounds, adaptive,
@@ -1965,7 +1965,7 @@ impl OpenCADStudio {
             let uses_command_cursor_plane = self.tabs[i]
                 .active_cmd
                 .as_ref()
-                .and_then(|command| command.cursor_plane())
+                .and_then(|command| command.cursor_constraint().and_then(|c| c.cursor_plane()))
                 .is_some();
             let axis_lock = if let Some(base) = self.point_input.last_point {
                 self.active_axis_lock(
@@ -2264,7 +2264,7 @@ impl OpenCADStudio {
                 self.tabs[i]
                     .active_cmd
                     .as_ref()
-                    .and_then(|command| command.cursor_axis())
+                    .and_then(|command| command.cursor_constraint().and_then(|c| c.cursor_axis()))
                     .and_then(|(origin, direction)| {
                         command_axis_point(pull, p, bounds, view_rot, eye, origin, direction)
                     })
@@ -2399,8 +2399,8 @@ impl OpenCADStudio {
                         live_tangent,
                         live_deferred,
                     ));
-                    if !cmd.preview_wires_replace_entities() {
-                        let entities = cmd.preview_entities(&tab.scene.session.document, effective);
+                    if !cmd.preview_extras().is_some_and(|c| c.preview_wires_replace_entities()) {
+                        let entities = cmd.preview_extras_mut().map_or(Vec::new(), |c| c.preview_entities(&tab.scene.session.document, effective));
                         p.extend(tab.scene.wires_for_entities(&entities));
                     }
                 }
@@ -2410,7 +2410,7 @@ impl OpenCADStudio {
                 // Moving the cursor clears that outline without rebuilding it.
                 Vec::new()
             } else if needs_entity {
-                let pick_aperture = crate::ui::overlay::pick_box_aperture_px(self.pick_box);
+                let pick_aperture = crate::ui::overlay::pick_box_aperture_px(self.prefs.pick_box);
                 let include_fills = self.tabs[i]
                     .active_cmd
                     .as_ref()
@@ -2446,7 +2446,7 @@ impl OpenCADStudio {
                         view_rot,
                         eye,
                         bounds,
-                        crate::ui::overlay::pick_box_aperture_px(self.pick_box),
+                        crate::ui::overlay::pick_box_aperture_px(self.prefs.pick_box),
                         &self.tabs[i].scene.draw_depth_map(),
                         candidate_handles.as_ref(),
                     )
@@ -2459,7 +2459,7 @@ impl OpenCADStudio {
                             view_rot,
                             eye,
                             bounds,
-                            crate::ui::overlay::pick_box_aperture_px(self.pick_box),
+                            crate::ui::overlay::pick_box_aperture_px(self.prefs.pick_box),
                             &self.tabs[i].scene.draw_depth_map(),
                             candidate_handles.as_ref(),
                         )
@@ -2554,7 +2554,7 @@ impl OpenCADStudio {
                         eye,
                         bounds,
                         self.tabs[i].scene.session.document.header.lineweight_display,
-                        crate::ui::overlay::pick_box_aperture_px(self.pick_box),
+                        crate::ui::overlay::pick_box_aperture_px(self.prefs.pick_box),
                         &self.tabs[i].scene.draw_depth_map(),
                     )
                     .and_then(Scene::handle_from_wire_name)
@@ -2567,7 +2567,7 @@ impl OpenCADStudio {
                             view_rot,
                             eye,
                             bounds,
-                            crate::ui::overlay::pick_box_aperture_px(self.pick_box),
+                            crate::ui::overlay::pick_box_aperture_px(self.prefs.pick_box),
                             &self.tabs[i].scene.draw_depth_map(),
                             candidate_handles.as_ref(),
                         )
@@ -2579,7 +2579,7 @@ impl OpenCADStudio {
                             view_rot,
                             eye,
                             bounds,
-                            crate::ui::overlay::pick_box_aperture_px(self.pick_box),
+                            crate::ui::overlay::pick_box_aperture_px(self.prefs.pick_box),
                             &self.tabs[i].scene.draw_depth_map(),
                             candidate_handles.as_ref(),
                         )
@@ -2601,7 +2601,7 @@ impl OpenCADStudio {
                             view_rot,
                             eye,
                             bounds,
-                            crate::ui::overlay::pick_box_aperture_px(self.pick_box),
+                            crate::ui::overlay::pick_box_aperture_px(self.prefs.pick_box),
                         )
                     })
                 };
@@ -2639,7 +2639,7 @@ impl OpenCADStudio {
                     // STRETCH replaces its source entities while the pointer moves.
                     // Without the edited-entity overlay, its source hide-set makes
                     // the selected lines disappear until the final click.
-                    let entities = cmd.preview_entities(&tab.scene.session.document, effective);
+                    let entities = cmd.preview_extras_mut().map_or(Vec::new(), |c| c.preview_entities(&tab.scene.session.document, effective));
                     wires.extend(tab.scene.wires_for_entities(&entities));
                     wires
                 } else {
@@ -2839,7 +2839,7 @@ impl OpenCADStudio {
                 self.tabs[i]
                     .active_cmd
                     .as_ref()
-                    .map(|command| command.preview_hidden_handles().to_vec())
+                    .map(|command| command.preview_extras().map_or(&[][..], |c| c.preview_hidden_handles()).to_vec())
                     .unwrap_or_default()
             });
             self.tabs[i]

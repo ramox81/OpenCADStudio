@@ -312,7 +312,7 @@ impl OpenCADStudio {
         let mut preview_hidden = self.tabs[i]
             .active_cmd
             .as_ref()
-            .map(|command| command.preview_hidden_handles().to_vec())
+            .map(|command| command.preview_extras().map_or(&[][..], |c| c.preview_hidden_handles()).to_vec())
             .unwrap_or_default();
         if let Some(cell) = self
             .table_edit_ui.table_cell_editor
@@ -2307,7 +2307,7 @@ impl OpenCADStudio {
         {
             let tab = &mut self.tabs[i];
             if let Some(command) = tab.active_cmd.as_mut() {
-                command.on_document_undone(&tab.scene.session.document);
+                command.document_feedback_mut().map(|c| c.on_document_undone(&tab.scene.session.document));
             }
         }
         let prompt = self.tabs[i].active_cmd.as_ref().map(|c| c.prompt());
@@ -2448,7 +2448,7 @@ impl OpenCADStudio {
 
     fn handle_set_quick_dimension_snap_priority(&mut self, priority: u8) {
         let i = self.active_tab;
-        self.quick_dimension_snap_priority = priority.min(1);
+        self.prefs.quick_dimension_snap_priority = priority.min(1);
         self.persist_settings_if_changed();
         let prompt = self.tabs[i]
             .active_cmd

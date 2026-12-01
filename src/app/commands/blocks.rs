@@ -316,99 +316,6 @@ impl OpenCADStudio {
 
     pub(super) fn dispatch_blocks(&mut self, cmd: &str, i: usize) -> Option<Task<Message>> {
         match cmd {
-            // ── BASE — drawing insertion base point ───────────────────────
-            // Bare BASE picks a point interactively; BASE <x> <y> [z] sets it
-            // directly. The base point is stored per active space (model/paper).
-            cmd if cmd == "BASE" || cmd.starts_with("BASE ") => {
-                let rest = cmd.strip_prefix("BASE").unwrap_or("").trim();
-                if rest.is_empty() {
-                    use crate::modules::insert::base_point::BaseCommand;
-                    let c = BaseCommand::new(self.current_insertion_base(i));
-                    self.command_line.push_info(&c.prompt());
-                    self.tabs[i].active_cmd = Some(Box::new(c));
-                } else {
-                    let nums: Vec<f64> = rest
-                        .split([' ', ','])
-                        .filter(|s| !s.is_empty())
-                        .filter_map(|s| s.parse::<f64>().ok())
-                        .collect();
-                    if nums.len() >= 2 {
-                        let z = nums.get(2).copied().unwrap_or(0.0);
-                        let pt = document::types::Vector3::new(nums[0], nums[1], z);
-                        let is_paper = self.tabs[i].scene.session.current_layout != "Model";
-                        self.push_undo_snapshot(i, "BASE");
-                        if is_paper {
-                            self.tabs[i]
-                                .scene
-                                .session.document
-                                .header
-                                .paper_space_insertion_base = pt;
-                            self.tabs[i].scene.session.persist_current_layout_state();
-                        } else {
-                            self.tabs[i]
-                                .scene
-                                .session.document
-                                .header
-                                .model_space_insertion_base = pt;
-                        }
-                        self.tabs[i].dirty = true;
-                        if z != 0.0 {
-                            self.command_line
-                                .push_output("Beware, Z insertion base is not zero.");
-                        }
-                    } else {
-                        self.command_line
-                            .push_error(crate::t!("Usage: BASE <x> <y> [z]").as_ref());
-                    }
-                }
-            }
-
-            // Internal: the base point picked by COPYBASE or CUTBASE — perform
-            // the copy, or the cut.
-            cmd if cmd.starts_with("COPYBASE_AT ") || cmd.starts_with("CUTBASE_AT ") => {
-                let cut = cmd.starts_with("CUTBASE_AT ");
-                let coords: Vec<f64> = cmd
-                    .split_whitespace()
-                    .skip(1)
-                    .filter_map(|s| s.parse::<f64>().ok())
-                    .collect();
-                let handles = self.clipboard_selection(i, cut);
-                if cut && coords.len() == 3 && handles.is_empty() {
-                    // CUTBASE with nothing selected: select the objects, then
-                    // come back here with the same base point.
-                    use crate::modules::draw::select::SelectObjectsCommand;
-                    let select = SelectObjectsCommand::routed("CUTBASE", cmd);
-                    self.command_line.push_info(&select.prompt());
-                    self.tabs[i].active_cmd = Some(Box::new(select));
-                } else if coords.len() == 3 && !handles.is_empty() {
-                    let base = glam::DVec3::new(coords[0], coords[1], coords[2]);
-                    if cut {
-                        let (count, svg) =
-                            self.cut_entities_to_clipboard(i, &handles, base, "CUTBASE");
-                        self.command_line.push_info(
-                            crate::tf!(
-                                "{} object(s) cut to clipboard (base {:.3},{:.3}).",
-                                count,
-                                base.x,
-                                base.y
-                            )
-                            .as_ref(),
-                        );
-                        return Some(svg);
-                    }
-                    let count = self.copy_entities_to_clipboard(i, &handles, base);
-                    self.command_line.push_info(
-                        crate::tf!(
-                            "{} object(s) copied to clipboard (base {:.3},{:.3}).",
-                            count,
-                            base.x,
-                            base.y
-                        )
-                        .as_ref(),
-                    );
-                    return Some(self.copy_svg_to_system_clipboard(i, &handles));
-                }
-            }
 
             "PASTE" | "PASTECLIP" => {
                 if self.copied.clipboard.is_empty() {
@@ -423,80 +330,6 @@ impl OpenCADStudio {
                     self.command_line.push_info(&cmd.prompt());
                     self.tabs[i].active_cmd = Some(Box::new(cmd));
                 }
-            }
-
-            // ARRAYEDIT Source: edit the objects the array repeats in the
-            // Block Editor; every item follows when it is saved.
-            cmd if cmd.starts_with("ARRAYEDIT_SOURCE:") => {
-                let handle =
-                    document::Handle::new(cmd["ARRAYEDIT_SOURCE:".len()..].parse().unwrap_or(0));
-                let document = &self.tabs[i].scene.session.document;
-                let source = crate::scene::assoc_array::array_of_insert(document, handle).and_then(
-                    |array| {
-                        document
-                            .block_records
-                            .iter()
-                            .find(|record| record.handle == array.source_block)
-                            .map(|record| record.name.clone())
-                    },
-                );
-                match source {
-                    Some(name) => {
-                        return Some(self.dispatch_command(&format!("BEDIT_OPEN:{name}")))
-                    }
-                    None => self.command_line.push_error(
-                        crate::t!("ARRAYEDIT: the selected object is not an associative array.")
-                            .as_ref(),
-                    ),
-                }
-            }
-
-            // ARRAYEDIT's single-item edits: ARRAYEDIT_ITEM:<array>:<op>[:x,y,z…]
-            // with E (erase the item at a point), M (move the item at a
-            // point by an offset) or R (reset every item).
-            cmd if cmd.starts_with("ARRAYEDIT_ITEM:") => {
-                use crate::scene::assoc_array::{self, ItemEdit};
-                let mut parts = cmd["ARRAYEDIT_ITEM:".len()..].split(':');
-                let handle = document::Handle::new(parts.next()?.parse().unwrap_or(0));
-                let op = parts.next().unwrap_or("");
-                let points: Vec<glam::DVec3> = parts
-                    .filter_map(|p| {
-                        let v: Vec<f64> = p.split(',').filter_map(|c| c.parse().ok()).collect();
-                        (v.len() == 3).then(|| glam::DVec3::new(v[0], v[1], v[2]))
-                    })
-                    .collect();
-                let Some(array) =
-                    assoc_array::array_of_insert(&self.tabs[i].scene.session.document, handle)
-                else {
-                    self.command_line.push_error(
-                        crate::t!("ARRAYEDIT: the selected object is not an associative array.")
-                            .as_ref(),
-                    );
-                    return Some(Task::none());
-                };
-                let location = points.first().and_then(|p| {
-                    assoc_array::nearest_item(&self.tabs[i].scene.session.document, &array, *p)
-                });
-                self.push_undo_snapshot(i, "ARRAYEDIT");
-                let scene = &mut self.tabs[i].scene;
-                let result = match (op, location, points.get(1)) {
-                    ("R", _, _) => assoc_array::reset_items(scene, &array),
-                    ("E", Some(location), _) => {
-                        assoc_array::edit_item(scene, &array, location, ItemEdit::Erase)
-                    }
-                    ("M", Some(location), Some(offset)) => {
-                        assoc_array::edit_item(scene, &array, location, ItemEdit::Move(*offset))
-                    }
-                    _ => Err(crate::t!("ARRAYEDIT: no array item there.").into_owned()),
-                };
-                match result {
-                    Ok(()) => self.tabs[i].dirty = true,
-                    Err(error) => self
-                        .command_line
-                        .push_error(crate::tf!("ARRAYEDIT: {error}").as_ref()),
-                }
-                self.finish_pending_history(i);
-                self.refresh_properties();
             }
 
             "BLOCK" | "BMAKE" => {
@@ -519,86 +352,8 @@ impl OpenCADStudio {
                 );
                 self.active_modal = Some(crate::app::ModalKind::BlockDefinition);
                 self.refresh_block_definition_preview();
-            }
-
-            cmd if cmd.starts_with("BLOCK_POINT_PICKED ") => {
-                let parts: Vec<f64> = cmd["BLOCK_POINT_PICKED ".len()..]
-                    .split_whitespace()
-                    .filter_map(|s| s.parse::<f64>().ok())
-                    .collect();
-                if parts.len() == 3 {
-                    if let Some(state) = self.block_dialogs.block_definition.as_mut() {
-                        state.set_base_point(glam::DVec3::new(parts[0], parts[1], parts[2]));
-                    }
-                }
-                self.tabs[i].active_cmd = None;
-                self.active_modal = Some(crate::app::ModalKind::BlockDefinition);
-            }
-
-            cmd if cmd.starts_with("WBLOCK_POINT_PICKED ") => {
-                let parts: Vec<f64> = cmd["WBLOCK_POINT_PICKED ".len()..]
-                    .split_whitespace()
-                    .filter_map(|s| s.parse::<f64>().ok())
-                    .collect();
-                if parts.len() == 3 {
-                    if let Some(state) = self.dialogs.wblock.as_mut() {
-                        state.show_base_point(glam::DVec3::new(parts[0], parts[1], parts[2]));
-                    }
-                }
-                self.tabs[i].active_cmd = None;
-                self.active_modal = Some(crate::app::ModalKind::WriteBlock);
-            }
-
-            // A drawing named at -INSERT's block prompt: brought in as a
-            // block, then placed.
-            cmd if cmd.starts_with("_-INSERTFILE ") => {
-                use crate::command::CadCommand;
-                use crate::modules::insert::insert_block::InsertBlockCommand;
-                let path =
-                    std::path::PathBuf::from(cmd["_-INSERTFILE ".len()..].trim().trim_matches('"'));
-                match self.import_file_as_block(path) {
-                    Ok(name) => {
-                        let units = self
-                            .block_catalog()
-                            .units
-                            .remove(&name.to_ascii_uppercase())
-                            .unwrap_or_default();
-                        let preview = self.tabs[i].scene.block_preview_wires(&name);
-                        let mut cmd =
-                            InsertBlockCommand::classic_for_block(name.clone(), preview, units);
-                        if let Some(record) = self.tabs[i].scene.session.document.block_records.get(&name) {
-                            let doc = &self.tabs[i].scene.session.document;
-                            cmd.set_insertion_points(
-                                crate::scene::render_graph::block_base_point(doc, &name),
-                                crate::scene::block_grips::insertion_points(doc, record.handle),
-                            );
-                        }
-                        self.command_line.push_info(&cmd.prompt());
-                        self.tabs[i].active_cmd = Some(Box::new(cmd));
-                    }
-                    Err(e) => self.command_line.push_error(e.as_str()),
-                }
-            }
-
-            // ATTSYNC <block>: the named block, without prompts.
-            cmd if cmd.starts_with("ATTSYNC ") => {
-                let arg = cmd.trim_start_matches("ATTSYNC").trim().to_string();
-                let document = &self.tabs[i].scene.session.document;
-                let table = crate::modules::insert::block_cmdline::BlockTable::of(document);
-                match table
-                    .attributed
-                    .iter()
-                    .find(|b| b.eq_ignore_ascii_case(&arg))
-                {
-                    Some(block) => {
-                        let block = block.clone();
-                        self.attsync_block(i, &block);
-                        self.command_line.push_output("ATTSYNC complete.");
-                    }
-                    None => self.command_line.push_output(&format!(
-                        "Block table contains no attributed block named {arg}."
-                    )),
-                }
+                // The Name field takes the keyboard when the dialog opens (232).
+                return Some(crate::ui::window::block_definition::focus_name());
             }
 
             // ADCENTER / CONTENTBROWSER — browse another drawing's named
@@ -608,49 +363,12 @@ impl OpenCADStudio {
             // BLOCKSPALETTE opens the Blocks palette; BLOCKSPALETTECLOSE
             // closes it. `_BLOCKSPALETTE <tab>` opens it on a tab.
             "BLOCKPALETTE" | "BLOCKSPALETTE" => self.open_blocks_palette(None),
-            // A block picked in the ribbon gallery.
-            cmd if cmd.starts_with("_BLOCKINSERT ") => {
-                let name = cmd["_BLOCKINSERT ".len()..].trim().to_string();
-                return Some(
-                    self.palette_insert(
-                        crate::ui::window::block_palette::Item::Current(name),
-                        None,
-                    ),
-                );
-            }
-            cmd if cmd.starts_with("_BLOCKSPALETTE ") => {
-                use crate::ui::window::block_palette::Tab;
-                let tab = match cmd["_BLOCKSPALETTE ".len()..].trim() {
-                    "RECENT" => Tab::Recent,
-                    "FAVORITES" => Tab::Favorites,
-                    "LIBRARIES" => Tab::Libraries,
-                    _ => Tab::Current,
-                };
-                self.open_blocks_palette(Some(tab));
-            }
 
             cmd if self.dispatch_pdf_shx_text(cmd, i) => {}
             #[cfg(not(target_arch = "wasm32"))]
             "DOCXIMPORT" => return Some(self.pick_docx_import()),
             "_PDFIMPORTFILE" => {
                 return Some(Task::done(Message::Pdf(PdfMsg::ImportPick)));
-            }
-            // A file named after it skips the picker.
-            cmd if cmd.starts_with("_PDFIMPORTFILE ") => {
-                let path = cmd["_PDFIMPORTFILE ".len()..]
-                    .trim()
-                    .trim_matches('"')
-                    .to_string();
-                match std::fs::read(&path) {
-                    Ok(bytes) => {
-                        crate::scene::model::pdf_raster::register_source(
-                            &path,
-                            std::sync::Arc::new(bytes),
-                        );
-                        return Some(self.open_pdf_import_file(&path));
-                    }
-                    Err(_) => self.command_line.push_error(&format!("{path} not found.")),
-                }
             }
             "PDFCLIP" | "DWFCLIP" | "DGNCLIP" => {
                 use crate::command::CadCommand;
@@ -1702,47 +1420,6 @@ impl OpenCADStudio {
                 }
             }
 
-            cmd if cmd.starts_with("XOPEN_PICK:") => {
-                let value = cmd.trim_start_matches("XOPEN_PICK:").trim();
-                let handle = document::Handle::new(
-                    value
-                        .parse::<u64>()
-                        .or_else(|_| u64::from_str_radix(value, 16))
-                        .unwrap_or(0),
-                );
-                let base_dir = self.tabs[i]
-                    .current_path
-                    .as_deref()
-                    .and_then(|p| p.parent().map(|p| p.to_path_buf()))
-                    .unwrap_or_else(|| std::path::PathBuf::from("."));
-                let insert = match self.tabs[i].scene.session.document.get_entity(handle) {
-                    Some(document::EntityType::Insert(insert)) => insert,
-                    _ => {
-                        self.command_line
-                            .push_error(crate::t!("XOPEN: the reference is gone.").as_ref());
-                        return Some(self.finish_dispatch(cmd));
-                    }
-                };
-                return Some(
-                    match xref_source_path(
-                        &self.tabs[i].scene.session.document,
-                        &insert.block_name,
-                        &base_dir,
-                    ) {
-                        Ok(path) => {
-                            self.command_line.push_output(
-                                crate::tf!("XOPEN: opening \"{}\".", path.display()).as_ref(),
-                            );
-                            Task::done(Message::FileOpen(FileOpenMsg::OpenRecent(path)))
-                        }
-                        Err(message) => {
-                            self.command_line.push_error(&message);
-                            self.finish_dispatch(cmd)
-                        }
-                    },
-                );
-            }
-
             _ => return None,
         }
         Some(self.finish_dispatch(cmd))
@@ -2107,7 +1784,7 @@ fn start_insert(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Option
     let cmd = InsertBlockCommand::classic(
         ranked,
         snapshot,
-        app.cliprompt_lines.clamp(0, 50) as u8,
+        app.prefs.cliprompt_lines.clamp(0, 50) as u8,
         app.block_catalog(),
         default_name,
     );
@@ -2135,7 +1812,7 @@ fn start_minsert(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Optio
         let cmd = MinsertCommand::new_with_usage(
             ranked,
             snapshot,
-            app.cliprompt_lines.clamp(0, 50) as u8,
+            app.prefs.cliprompt_lines.clamp(0, 50) as u8,
         );
         app.command_line.push_info(&cmd.prompt());
         let opts = cmd.options();
@@ -2390,6 +2067,427 @@ inventory::submit!(crate::app::commands::AppCommandStart {
     start: start_ncopy,
 });
 
+/// ARRAYEDIT Source: edit the objects the array repeats in the
+/// Block Editor; every item follows when it is saved.
+fn start_arrayedit_source_args(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Option<Task<Message>> {
+    let cmd = command_text;
+    let handle =
+        document::Handle::new(cmd["ARRAYEDIT_SOURCE:".len()..].parse().unwrap_or(0));
+    let document = &app.tabs[i].scene.session.document;
+    let source = crate::scene::assoc_array::array_of_insert(document, handle).and_then(
+        |array| {
+            document
+                .block_records
+                .iter()
+                .find(|record| record.handle == array.source_block)
+                .map(|record| record.name.clone())
+        },
+    );
+    match source {
+        Some(name) => {
+            return Some(app.dispatch_command(&format!("BEDIT_OPEN:{name}")))
+        }
+        None => app.command_line.push_error(
+            crate::t!("ARRAYEDIT: the selected object is not an associative array.")
+                .as_ref(),
+        ),
+    }
+    Some(app.finish_dispatch(command_text))
+}
+
+inventory::submit!(crate::app::commands::AppCommandPrefix {
+    prefix: "ARRAYEDIT_SOURCE:",
+    start: start_arrayedit_source_args,
+});
+
+/// ARRAYEDIT's single-item edits: ARRAYEDIT_ITEM:<array>:<op>[:x,y,z…]
+/// with E (erase the item at a point), M (move the item at a
+/// point by an offset) or R (reset every item).
+fn start_arrayedit_item_args(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Option<Task<Message>> {
+    let cmd = command_text;
+    use crate::scene::assoc_array::{self, ItemEdit};
+    let mut parts = cmd["ARRAYEDIT_ITEM:".len()..].split(':');
+    let handle = document::Handle::new(parts.next()?.parse().unwrap_or(0));
+    let op = parts.next().unwrap_or("");
+    let points: Vec<glam::DVec3> = parts
+        .filter_map(|p| {
+            let v: Vec<f64> = p.split(',').filter_map(|c| c.parse().ok()).collect();
+            (v.len() == 3).then(|| glam::DVec3::new(v[0], v[1], v[2]))
+        })
+        .collect();
+    let Some(array) =
+        assoc_array::array_of_insert(&app.tabs[i].scene.session.document, handle)
+    else {
+        app.command_line.push_error(
+            crate::t!("ARRAYEDIT: the selected object is not an associative array.")
+                .as_ref(),
+        );
+        return Some(Task::none());
+    };
+    let location = points.first().and_then(|p| {
+        assoc_array::nearest_item(&app.tabs[i].scene.session.document, &array, *p)
+    });
+    app.push_undo_snapshot(i, "ARRAYEDIT");
+    let scene = &mut app.tabs[i].scene;
+    let result = match (op, location, points.get(1)) {
+        ("R", _, _) => assoc_array::reset_items(scene, &array),
+        ("E", Some(location), _) => {
+            assoc_array::edit_item(scene, &array, location, ItemEdit::Erase)
+        }
+        ("M", Some(location), Some(offset)) => {
+            assoc_array::edit_item(scene, &array, location, ItemEdit::Move(*offset))
+        }
+        _ => Err(crate::t!("ARRAYEDIT: no array item there.").into_owned()),
+    };
+    match result {
+        Ok(()) => app.tabs[i].dirty = true,
+        Err(error) => app
+            .command_line
+            .push_error(crate::tf!("ARRAYEDIT: {error}").as_ref()),
+    }
+    app.finish_pending_history(i);
+    app.refresh_properties();
+    Some(app.finish_dispatch(command_text))
+}
+
+inventory::submit!(crate::app::commands::AppCommandPrefix {
+    prefix: "ARRAYEDIT_ITEM:",
+    start: start_arrayedit_item_args,
+});
+
+fn start_block_point_picked_args(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Option<Task<Message>> {
+    let cmd = command_text;
+    let parts: Vec<f64> = cmd["BLOCK_POINT_PICKED ".len()..]
+        .split_whitespace()
+        .filter_map(|s| s.parse::<f64>().ok())
+        .collect();
+    if parts.len() == 3 {
+        if let Some(state) = app.block_dialogs.block_definition.as_mut() {
+            state.set_base_point(glam::DVec3::new(parts[0], parts[1], parts[2]));
+        }
+    }
+    app.tabs[i].active_cmd = None;
+    app.active_modal = Some(crate::app::ModalKind::BlockDefinition);
+    Some(app.finish_dispatch(command_text))
+}
+
+inventory::submit!(crate::app::commands::AppCommandPrefix {
+    prefix: "BLOCK_POINT_PICKED ",
+    start: start_block_point_picked_args,
+});
+
+fn start_wblock_point_picked_args(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Option<Task<Message>> {
+    let cmd = command_text;
+    let parts: Vec<f64> = cmd["WBLOCK_POINT_PICKED ".len()..]
+        .split_whitespace()
+        .filter_map(|s| s.parse::<f64>().ok())
+        .collect();
+    if parts.len() == 3 {
+        if let Some(state) = app.dialogs.wblock.as_mut() {
+            state.show_base_point(glam::DVec3::new(parts[0], parts[1], parts[2]));
+        }
+    }
+    app.tabs[i].active_cmd = None;
+    app.active_modal = Some(crate::app::ModalKind::WriteBlock);
+    Some(app.finish_dispatch(command_text))
+}
+
+inventory::submit!(crate::app::commands::AppCommandPrefix {
+    prefix: "WBLOCK_POINT_PICKED ",
+    start: start_wblock_point_picked_args,
+});
+
+/// A drawing named at -INSERT's block prompt: brought in as a
+/// block, then placed.
+fn start_insertfile_args(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Option<Task<Message>> {
+    let cmd = command_text;
+    use crate::command::CadCommand;
+    use crate::modules::insert::insert_block::InsertBlockCommand;
+    let path =
+        std::path::PathBuf::from(cmd["_-INSERTFILE ".len()..].trim().trim_matches('"'));
+    match app.import_file_as_block(path) {
+        Ok(name) => {
+            let units = app
+                .block_catalog()
+                .units
+                .remove(&name.to_ascii_uppercase())
+                .unwrap_or_default();
+            let preview = app.tabs[i].scene.block_preview_wires(&name);
+            let mut cmd =
+                InsertBlockCommand::classic_for_block(name.clone(), preview, units);
+            if let Some(record) = app.tabs[i].scene.session.document.block_records.get(&name) {
+                let doc = &app.tabs[i].scene.session.document;
+                cmd.set_insertion_points(
+                    crate::scene::render_graph::block_base_point(doc, &name),
+                    crate::scene::block_grips::insertion_points(doc, record.handle),
+                );
+            }
+            app.command_line.push_info(&cmd.prompt());
+            app.tabs[i].active_cmd = Some(Box::new(cmd));
+        }
+        Err(e) => app.command_line.push_error(e.as_str()),
+    }
+    Some(app.finish_dispatch(command_text))
+}
+
+inventory::submit!(crate::app::commands::AppCommandPrefix {
+    prefix: "_-INSERTFILE ",
+    start: start_insertfile_args,
+});
+
+/// ATTSYNC <block>: the named block, without prompts.
+fn start_attsync_args(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Option<Task<Message>> {
+    let cmd = command_text;
+    let arg = cmd.trim_start_matches("ATTSYNC").trim().to_string();
+    let document = &app.tabs[i].scene.session.document;
+    let table = crate::modules::insert::block_cmdline::BlockTable::of(document);
+    match table
+        .attributed
+        .iter()
+        .find(|b| b.eq_ignore_ascii_case(&arg))
+    {
+        Some(block) => {
+            let block = block.clone();
+            app.attsync_block(i, &block);
+            app.command_line.push_output("ATTSYNC complete.");
+        }
+        None => app.command_line.push_output(&format!(
+            "Block table contains no attributed block named {arg}."
+        )),
+    }
+    Some(app.finish_dispatch(command_text))
+}
+
+inventory::submit!(crate::app::commands::AppCommandPrefix {
+    prefix: "ATTSYNC ",
+    start: start_attsync_args,
+});
+
+/// A block picked in the ribbon gallery.
+fn start_blockinsert_args(app: &mut OpenCADStudio, command_text: &str, _i: usize) -> Option<Task<Message>> {
+    let cmd = command_text;
+    let name = cmd["_BLOCKINSERT ".len()..].trim().to_string();
+    return Some(
+        app.palette_insert(
+            crate::ui::window::block_palette::Item::Current(name),
+            None,
+        ),
+    );
+}
+
+inventory::submit!(crate::app::commands::AppCommandPrefix {
+    prefix: "_BLOCKINSERT ",
+    start: start_blockinsert_args,
+});
+
+fn start_blockspalette_args(app: &mut OpenCADStudio, command_text: &str, _i: usize) -> Option<Task<Message>> {
+    let cmd = command_text;
+    use crate::ui::window::block_palette::Tab;
+    let tab = match cmd["_BLOCKSPALETTE ".len()..].trim() {
+        "RECENT" => Tab::Recent,
+        "FAVORITES" => Tab::Favorites,
+        "LIBRARIES" => Tab::Libraries,
+        _ => Tab::Current,
+    };
+    app.open_blocks_palette(Some(tab));
+    Some(app.finish_dispatch(command_text))
+}
+
+inventory::submit!(crate::app::commands::AppCommandPrefix {
+    prefix: "_BLOCKSPALETTE ",
+    start: start_blockspalette_args,
+});
+
+/// A file named after it skips the picker.
+fn start_pdfimportfile_args(app: &mut OpenCADStudio, command_text: &str, _i: usize) -> Option<Task<Message>> {
+    let cmd = command_text;
+    let path = cmd["_PDFIMPORTFILE ".len()..]
+        .trim()
+        .trim_matches('"')
+        .to_string();
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            crate::scene::model::pdf_raster::register_source(
+                &path,
+                std::sync::Arc::new(bytes),
+            );
+            return Some(app.open_pdf_import_file(&path));
+        }
+        Err(_) => app.command_line.push_error(&format!("{path} not found.")),
+    }
+    Some(app.finish_dispatch(command_text))
+}
+
+inventory::submit!(crate::app::commands::AppCommandPrefix {
+    prefix: "_PDFIMPORTFILE ",
+    start: start_pdfimportfile_args,
+});
+
+fn start_xopen_pick_args(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Option<Task<Message>> {
+    let cmd = command_text;
+    let value = cmd.trim_start_matches("XOPEN_PICK:").trim();
+    let handle = document::Handle::new(
+        value
+            .parse::<u64>()
+            .or_else(|_| u64::from_str_radix(value, 16))
+            .unwrap_or(0),
+    );
+    let base_dir = app.tabs[i]
+        .current_path
+        .as_deref()
+        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let insert = match app.tabs[i].scene.session.document.get_entity(handle) {
+        Some(document::EntityType::Insert(insert)) => insert,
+        _ => {
+            app.command_line
+                .push_error(crate::t!("XOPEN: the reference is gone.").as_ref());
+            return Some(app.finish_dispatch(cmd));
+        }
+    };
+    return Some(
+        match xref_source_path(
+            &app.tabs[i].scene.session.document,
+            &insert.block_name,
+            &base_dir,
+        ) {
+            Ok(path) => {
+                app.command_line.push_output(
+                    crate::tf!("XOPEN: opening \"{}\".", path.display()).as_ref(),
+                );
+                Task::done(Message::FileOpen(FileOpenMsg::OpenRecent(path)))
+            }
+            Err(message) => {
+                app.command_line.push_error(&message);
+                app.finish_dispatch(cmd)
+            }
+        },
+    );
+}
+
+inventory::submit!(crate::app::commands::AppCommandPrefix {
+    prefix: "XOPEN_PICK:",
+    start: start_xopen_pick_args,
+});
+
+/// ── BASE — drawing insertion base point ───────────────────────
+/// Bare BASE picks a point interactively; BASE <x> <y> [z] sets it
+/// directly. The base point is stored per active space (model/paper).
+fn start_base_args(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Option<Task<Message>> {
+    let cmd = command_text;
+    let rest = cmd.strip_prefix("BASE").unwrap_or("").trim();
+    if rest.is_empty() {
+        use crate::modules::insert::base_point::BaseCommand;
+        let c = BaseCommand::new(app.current_insertion_base(i));
+        app.command_line.push_info(&c.prompt());
+        app.tabs[i].active_cmd = Some(Box::new(c));
+    } else {
+        let nums: Vec<f64> = rest
+            .split([' ', ','])
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse::<f64>().ok())
+            .collect();
+        if nums.len() >= 2 {
+            let z = nums.get(2).copied().unwrap_or(0.0);
+            let pt = document::types::Vector3::new(nums[0], nums[1], z);
+            let is_paper = app.tabs[i].scene.session.current_layout != "Model";
+            app.push_undo_snapshot(i, "BASE");
+            if is_paper {
+                app.tabs[i]
+                    .scene
+                    .session.document
+                    .header
+                    .paper_space_insertion_base = pt;
+                app.tabs[i].scene.session.persist_current_layout_state();
+            } else {
+                app.tabs[i]
+                    .scene
+                    .session.document
+                    .header
+                    .model_space_insertion_base = pt;
+            }
+            app.tabs[i].dirty = true;
+            if z != 0.0 {
+                app.command_line
+                    .push_output("Beware, Z insertion base is not zero.");
+            }
+        } else {
+            app.command_line
+                .push_error(crate::t!("Usage: BASE <x> <y> [z]").as_ref());
+        }
+    }
+    Some(app.finish_dispatch(command_text))
+}
+
+inventory::submit!(crate::app::commands::AppCommandStart {
+    names: &["BASE"],
+    start: start_base_args,
+});
+
+inventory::submit!(crate::app::commands::AppCommandPrefix {
+    prefix: "BASE ",
+    start: start_base_args,
+});
+
+/// Internal: the base point picked by COPYBASE or CUTBASE — perform
+/// the copy, or the cut.
+fn start_copybase_at_args(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Option<Task<Message>> {
+    let cmd = command_text;
+    let cut = cmd.starts_with("CUTBASE_AT ");
+    let coords: Vec<f64> = cmd
+        .split_whitespace()
+        .skip(1)
+        .filter_map(|s| s.parse::<f64>().ok())
+        .collect();
+    let handles = app.clipboard_selection(i, cut);
+    if cut && coords.len() == 3 && handles.is_empty() {
+        // CUTBASE with nothing selected: select the objects, then
+        // come back here with the same base point.
+        use crate::modules::draw::select::SelectObjectsCommand;
+        let select = SelectObjectsCommand::routed("CUTBASE", cmd);
+        app.command_line.push_info(&select.prompt());
+        app.tabs[i].active_cmd = Some(Box::new(select));
+    } else if coords.len() == 3 && !handles.is_empty() {
+        let base = glam::DVec3::new(coords[0], coords[1], coords[2]);
+        if cut {
+            let (count, svg) =
+                app.cut_entities_to_clipboard(i, &handles, base, "CUTBASE");
+            app.command_line.push_info(
+                crate::tf!(
+                    "{} object(s) cut to clipboard (base {:.3},{:.3}).",
+                    count,
+                    base.x,
+                    base.y
+                )
+                .as_ref(),
+            );
+            return Some(svg);
+        }
+        let count = app.copy_entities_to_clipboard(i, &handles, base);
+        app.command_line.push_info(
+            crate::tf!(
+                "{} object(s) copied to clipboard (base {:.3},{:.3}).",
+                count,
+                base.x,
+                base.y
+            )
+            .as_ref(),
+        );
+        return Some(app.copy_svg_to_system_clipboard(i, &handles));
+    }
+    Some(app.finish_dispatch(command_text))
+}
+
+inventory::submit!(crate::app::commands::AppCommandPrefix {
+    prefix: "COPYBASE_AT ",
+    start: start_copybase_at_args,
+});
+
+inventory::submit!(crate::app::commands::AppCommandPrefix {
+    prefix: "CUTBASE_AT ",
+    start: start_copybase_at_args,
+});
+
 #[cfg(test)]
 mod tests {
     use crate::ui::messages::PanelsMsg;
@@ -2430,6 +2528,16 @@ mod tests {
         assert_eq!(state.base_point_x, "2.50");
         assert_eq!(state.base_point_y, "7.13");
         assert_eq!(state.base_point_z, "0.00");
+    }
+
+    // BLOCK opens its dialog with keyboard focus on the Name field: the command
+    // hands back a focus task instead of nothing (232).
+    #[test]
+    fn block_dialog_asks_for_keyboard_focus_on_the_name_field() {
+        let mut app = fresh_app();
+        let task = app.dispatch_command("BLOCK");
+        assert!(app.block_dialogs.block_definition.is_some());
+        assert!(task.units() > 0, "a focus task runs when the dialog opens");
     }
 
     // The Block dialog prints its base point the same way the drawing does, and

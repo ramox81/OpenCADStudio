@@ -480,7 +480,7 @@ impl OpenCADStudio {
         if self.tabs[i]
             .active_cmd
             .as_ref()
-            .is_some_and(|command| command.wants_point_pick_context())
+            .is_some_and(|command| command.scene_placement().is_some_and(|c| c.wants_point_pick_context()))
         {
             let scene = &self.tabs[i].scene;
             let size = scene.selection.borrow().view.vp_size;
@@ -506,14 +506,14 @@ impl OpenCADStudio {
                     view,
                     eye,
                     bounds,
-                    aperture_px: crate::ui::overlay::pick_box_aperture_px(self.pick_box),
+                    aperture_px: crate::ui::overlay::pick_box_aperture_px(self.prefs.pick_box),
                 })
             } else {
                 None
             };
             let tab = &mut self.tabs[i];
             if let Some(command) = tab.active_cmd.as_mut() {
-                command.set_point_pick_context(context);
+                command.scene_placement_mut().map(|c| c.set_point_pick_context(context));
                 command.insert_placement_mut().map(|c| c.refresh_point_pick_scene(&tab.scene));
             }
         }
@@ -2315,7 +2315,7 @@ impl OpenCADStudio {
         let (_, pixels) = self.tabs[i].scene.selection.borrow().view.vp_size;
         let tolerance = (pixels > 0.0).then(|| {
             let per_px = self.tabs[i].scene.view_state.camera.borrow().ortho_size() as f64 * 2.0 / f64::from(pixels);
-            f64::from(crate::ui::overlay::pick_box_aperture_px(self.pick_box)) * per_px
+            f64::from(crate::ui::overlay::pick_box_aperture_px(self.prefs.pick_box)) * per_px
         });
         let found = self
             .typed_point_in_view(i, wcs)

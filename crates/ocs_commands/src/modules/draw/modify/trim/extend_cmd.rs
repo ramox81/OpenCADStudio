@@ -276,38 +276,6 @@ impl CadCommand for ExtendCommand {
         }
     }
 
-    fn on_entity_replaced(&mut self, old: Handle, new_handles: &[document::Handle]) {
-        self.on_entities_replaced(&[(old, new_handles.to_vec())]);
-    }
-
-    fn on_entities_replaced(&mut self, replacements: &[(Handle, Vec<document::Handle>)]) {
-        let mut rebuild = false;
-        for (old, new_handles) in replacements {
-            let snapshot = Snapshot {
-                all: &mut self.all_entities,
-                index: &mut self.entity_index,
-                geos: &mut self.geos,
-                edge_set: &mut self.edge_set,
-                implied_edges: self.implied_edges,
-            };
-            rebuild |= apply_pending_replacement(snapshot, &mut self.pending, *old, new_handles);
-        }
-        if rebuild {
-            self.rebuild_geos();
-        }
-    }
-
-    fn persistent_preview_wires(&self) -> Vec<WireModel> {
-        if !matches!(self.mode, TrimMode::SelectEdges) {
-            return Vec::new();
-        }
-        self.edge_set
-            .iter()
-            .filter_map(|handle| self.entity_index.get(&self.all_entities, *handle))
-            .flat_map(|entity| trim_edge_glow(entity, false))
-            .collect()
-    }
-
     fn on_point(&mut self, pt: DVec3) -> CmdResult {
         match &mut self.mode {
             TrimMode::Fence(pick) => {
@@ -429,6 +397,53 @@ impl CadCommand for ExtendCommand {
 
     fn hover_entity_mut(&mut self) -> Option<&mut dyn crate::command::HoverEntity> {
         Some(self)
+    }
+
+    fn document_feedback_mut(&mut self) -> Option<&mut dyn crate::command::DocumentFeedback> {
+        Some(self)
+    }
+
+    fn preview_extras(&self) -> Option<&dyn crate::command::PreviewExtras> {
+        Some(self)
+    }
+
+    fn preview_extras_mut(&mut self) -> Option<&mut dyn crate::command::PreviewExtras> {
+        Some(self)
+    }
+}
+
+impl crate::command::PreviewExtras for ExtendCommand {
+    fn persistent_preview_wires(&self) -> Vec<WireModel> {
+        if !matches!(self.mode, TrimMode::SelectEdges) {
+            return Vec::new();
+        }
+        self.edge_set
+            .iter()
+            .filter_map(|handle| self.entity_index.get(&self.all_entities, *handle))
+            .flat_map(|entity| trim_edge_glow(entity, false))
+            .collect()
+    }
+}
+
+impl crate::command::DocumentFeedback for ExtendCommand {
+    fn on_entity_replaced(&mut self, old: Handle, new_handles: &[document::Handle]) {
+        self.on_entities_replaced(&[(old, new_handles.to_vec())]);
+    }
+    fn on_entities_replaced(&mut self, replacements: &[(Handle, Vec<document::Handle>)]) {
+        let mut rebuild = false;
+        for (old, new_handles) in replacements {
+            let snapshot = Snapshot {
+                all: &mut self.all_entities,
+                index: &mut self.entity_index,
+                geos: &mut self.geos,
+                edge_set: &mut self.edge_set,
+                implied_edges: self.implied_edges,
+            };
+            rebuild |= apply_pending_replacement(snapshot, &mut self.pending, *old, new_handles);
+        }
+        if rebuild {
+            self.rebuild_geos();
+        }
     }
 }
 

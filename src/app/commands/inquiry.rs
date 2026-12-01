@@ -100,7 +100,7 @@ impl OpenCADStudio {
             }
 
             "SELECTSIMILAR SETTINGS" | "SELECTSIMILAR SE" => {
-                self.dialogs.select_similar_settings = Some(self.select_similar_mode);
+                self.dialogs.select_similar_settings = Some(self.prefs.select_similar_mode);
                 self.active_modal = Some(crate::app::ModalKind::SelectSimilarSettings);
                 self.reset_modal_geometry();
             }
@@ -117,7 +117,7 @@ impl OpenCADStudio {
                 self.tabs[i].active_cmd = Some(Box::new(command));
             }
             "SELECTSIMILAR" | "SELSIM" => {
-                let added = self.tabs[i].scene.select_similar(self.select_similar_mode);
+                let added = self.tabs[i].scene.select_similar(self.prefs.select_similar_mode);
                 self.command_line
                     .push_output(crate::tf!("Select Similar: {} added.", added).as_ref());
                 self.refresh_properties();
@@ -130,10 +130,6 @@ impl OpenCADStudio {
                 return Some(Task::done(Message::FilterDialog(
                     crate::app::filter_dialog::FilterMsg::Open(None),
                 )));
-            }
-            // FILTER <name>: a saved filter, applied without the dialog.
-            other if other.starts_with("FILTER ") => {
-                return Some(self.apply_saved_filter(&cmd["FILTER ".len()..]));
             }
 
             // CAL <expression> — evaluate an expression on the
@@ -197,7 +193,7 @@ impl OpenCADStudio {
                 let tab = &mut self.tabs[i];
                 tab.scene.remember_selection_set();
                 tab.prev_selection = tab.scene.session.selection_set.selected.iter().copied().collect();
-                if !self.pick_add_retains {
+                if !self.prefs.pick_add_retains {
                     tab.scene.session.deselect_all();
                     self.queue_properties_refresh(i);
                 }
@@ -254,121 +250,10 @@ impl OpenCADStudio {
                 }
             }
 
-            cmd if cmd.starts_with("BEDIT_NEW:") => {
-                if self.tabs[i].refedit_session.is_some() {
-                    self.command_line.push_error(
-                        crate::t!("BEDIT: finish the active REFEDIT (REFCLOSE) first.").as_ref(),
-                    );
-                    return Some(Task::none());
-                }
-                let raw_name = &cmd["BEDIT_NEW:".len()..];
-                let block_name = match crate::scene::block_service::validate_block_name(raw_name) {
-                    Ok(n) => n,
-                    Err(e) => {
-                        self.command_line.push_error(&e.to_string());
-                        return Some(Task::none());
-                    }
-                };
-                if let Some(br) = self.tabs[i].scene.session.document.block_records.get(&block_name) {
-                    let real_name = br.name.clone();
-                    return Some(self.dispatch_command(&format!("BEDIT_OPEN:{real_name}")));
-                }
-                if self.tabs[i].active_block_edit_session().is_some() {
-                    return Some(self.request_block_edit_close(
-                        i,
-                        crate::app::block_editor::BlockEditContinuation::Create(block_name),
-                    ));
-                }
-                let pre_doc = self.tabs[i].scene.session.document.clone();
-                self.tabs[i].scene.define_block_raw(
-                    &block_name,
-                    document::types::Vector3::ZERO,
-                    vec![],
-                );
-                let Some(record) = self.tabs[i].scene.session.document.block_records.get(&block_name)
-                else {
-                    return Some(Task::none());
-                };
-                let br_handle = record.handle;
-                self.start_block_edit_session(i, block_name, br_handle, Some(pre_doc));
-            }
-
-            cmd if cmd.starts_with("BEDIT_BEGIN:") || cmd.starts_with("BEDIT_OPEN:") => {
-                if self.tabs[i].refedit_session.is_some() {
-                    self.command_line.push_error(
-                        crate::t!("BEDIT: finish the active REFEDIT (REFCLOSE) first.").as_ref(),
-                    );
-                    return Some(Task::none());
-                }
-                use document::Handle;
-
-                let block_name = if let Some(name) = cmd.strip_prefix("BEDIT_OPEN:") {
-                    name.to_string()
-                } else {
-                    let handle_u64: u64 = cmd["BEDIT_BEGIN:".len()..].parse().unwrap_or(0);
-                    let insert_handle = Handle::new(handle_u64);
-                    if self.reject_locked_edit(i, insert_handle) {
-                        return Some(Task::none());
-                    }
-                    match self.tabs[i].scene.session.document.get_entity(insert_handle) {
-                        Some(document::EntityType::Insert(ins)) => {
-                            // Evaluated INSERTs point at anonymous geometry variants.
-                            // Their authoring graph belongs to the original definition.
-                            let doc = &self.tabs[i].scene.session.document;
-                            doc.dynamic_definition_for_insert(insert_handle)
-                                .and_then(|definition| {
-                                    doc.block_records.iter().find(|br| br.handle == definition)
-                                })
-                                .map(|br| br.name.clone())
-                                .unwrap_or_else(|| ins.block_name.clone())
-                        }
-                        _ => {
-                            self.command_line.push_error(
-                                crate::t!("BEDIT: selected object is not a block reference.")
-                                    .as_ref(),
-                            );
-                            return Some(Task::none());
-                        }
-                    }
-                };
-
-                // Resolve the block record; reject external references (xrefs).
-                let (br_handle, is_xref) =
-                    match self.tabs[i].scene.session.document.block_records.get(&block_name) {
-                        Some(br) => (br.handle, br.flags.is_xref || br.flags.is_xref_overlay),
-                        None => {
-                            self.command_line.push_error(
-                                crate::tf!("BEDIT: block \"{}\" not found.", block_name).as_ref(),
-                            );
-                            return Some(Task::none());
-                        }
-                    };
-                if is_xref {
-                    self.command_line.push_error(
-                        crate::t!("BEDIT: cannot edit an external reference (xref).").as_ref(),
-                    );
-                    return Some(Task::none());
-                }
-                if let Some(session) = self.tabs[i].active_block_edit_session() {
-                    if session.br_handle == br_handle {
-                        return Some(Task::none());
-                    }
-                    return Some(self.request_block_edit_close(
-                        i,
-                        crate::app::block_editor::BlockEditContinuation::Switch(block_name),
-                    ));
-                }
-
-                self.start_block_edit_session(i, block_name, br_handle, None);
-            }
-
             "BTESTBLOCK" => return Some(self.open_block_test(i)),
             "BCLOSETESTBLOCK" => return Some(self.close_block_test(i)),
             "BSAVEAS" => {
                 self.open_block_save_as_dialog(i);
-            }
-            cmd if cmd.starts_with("BSAVEAS:") => {
-                self.save_block_edit_as(i, &cmd["BSAVEAS:".len()..]);
             }
 
             "ALIGN" => {
@@ -532,14 +417,6 @@ impl OpenCADStudio {
 
             "DATAEXTRACTION" | "EATTEXT" | "ATTEXT" => {
                 self.open_data_extraction();
-            }
-
-            cmd if cmd.starts_with("-DATAEXTRACTION _RUN ") => {
-                let path = cmd
-                    .trim_start_matches("-DATAEXTRACTION _RUN ")
-                    .trim()
-                    .to_string();
-                self.run_extraction_template(&path);
             }
 
             // ── Find / Replace ────────────────────────────────────────────────
@@ -1801,7 +1678,7 @@ inventory::submit!(crate::app::commands::AppCommandStart {
 fn start_splinedit(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Option<Task<Message>> {
     use crate::modules::draw::modify::splinedit::SplineditCommand;
     let mut cmd_obj =
-        SplineditCommand::new().with_delete_source(app.delete_objects != 0);
+        SplineditCommand::new().with_delete_source(app.prefs.delete_objects != 0);
     let selected: Vec<_> = app.tabs[i].scene.session.selection_set.selected.iter().copied().collect();
     if let [handle] = selected.as_slice() {
         if let Some(entity @ document::EntityType::Spline(_)) =
@@ -2096,4 +1973,168 @@ fn start_find_objects_gathered(app: &mut OpenCADStudio, command_text: &str, i: u
 inventory::submit!(crate::app::commands::AppCommandStart {
     names: &["FIND_OBJECTS_GATHERED"],
     start: start_find_objects_gathered,
+});
+
+/// FILTER <name>: a saved filter, applied without the dialog.
+fn start_filter_args(app: &mut OpenCADStudio, command_text: &str, _i: usize) -> Option<Task<Message>> {
+    let cmd = command_text;
+    return Some(app.apply_saved_filter(&cmd["FILTER ".len()..]));
+}
+
+inventory::submit!(crate::app::commands::AppCommandPrefix {
+    prefix: "FILTER ",
+    start: start_filter_args,
+});
+
+fn start_bedit_new_args(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Option<Task<Message>> {
+    let cmd = command_text;
+    if app.tabs[i].refedit_session.is_some() {
+        app.command_line.push_error(
+            crate::t!("BEDIT: finish the active REFEDIT (REFCLOSE) first.").as_ref(),
+        );
+        return Some(Task::none());
+    }
+    let raw_name = &cmd["BEDIT_NEW:".len()..];
+    let block_name = match crate::scene::block_service::validate_block_name(raw_name) {
+        Ok(n) => n,
+        Err(e) => {
+            app.command_line.push_error(&e.to_string());
+            return Some(Task::none());
+        }
+    };
+    if let Some(br) = app.tabs[i].scene.session.document.block_records.get(&block_name) {
+        let real_name = br.name.clone();
+        return Some(app.dispatch_command(&format!("BEDIT_OPEN:{real_name}")));
+    }
+    if app.tabs[i].active_block_edit_session().is_some() {
+        return Some(app.request_block_edit_close(
+            i,
+            crate::app::block_editor::BlockEditContinuation::Create(block_name),
+        ));
+    }
+    let pre_doc = app.tabs[i].scene.session.document.clone();
+    app.tabs[i].scene.define_block_raw(
+        &block_name,
+        document::types::Vector3::ZERO,
+        vec![],
+    );
+    let Some(record) = app.tabs[i].scene.session.document.block_records.get(&block_name)
+    else {
+        return Some(Task::none());
+    };
+    let br_handle = record.handle;
+    app.start_block_edit_session(i, block_name, br_handle, Some(pre_doc));
+    Some(app.finish_dispatch(command_text))
+}
+
+inventory::submit!(crate::app::commands::AppCommandPrefix {
+    prefix: "BEDIT_NEW:",
+    start: start_bedit_new_args,
+});
+
+fn start_bsaveas_args(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Option<Task<Message>> {
+    let cmd = command_text;
+    app.save_block_edit_as(i, &cmd["BSAVEAS:".len()..]);
+    Some(app.finish_dispatch(command_text))
+}
+
+inventory::submit!(crate::app::commands::AppCommandPrefix {
+    prefix: "BSAVEAS:",
+    start: start_bsaveas_args,
+});
+
+fn start_dataextraction_run_args(app: &mut OpenCADStudio, command_text: &str, _i: usize) -> Option<Task<Message>> {
+    let cmd = command_text;
+    let path = cmd
+        .trim_start_matches("-DATAEXTRACTION _RUN ")
+        .trim()
+        .to_string();
+    app.run_extraction_template(&path);
+    Some(app.finish_dispatch(command_text))
+}
+
+inventory::submit!(crate::app::commands::AppCommandPrefix {
+    prefix: "-DATAEXTRACTION _RUN ",
+    start: start_dataextraction_run_args,
+});
+
+fn start_bedit_begin_args(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Option<Task<Message>> {
+    let cmd = command_text;
+    if app.tabs[i].refedit_session.is_some() {
+        app.command_line.push_error(
+            crate::t!("BEDIT: finish the active REFEDIT (REFCLOSE) first.").as_ref(),
+        );
+        return Some(Task::none());
+    }
+    use document::Handle;
+
+    let block_name = if let Some(name) = cmd.strip_prefix("BEDIT_OPEN:") {
+        name.to_string()
+    } else {
+        let handle_u64: u64 = cmd["BEDIT_BEGIN:".len()..].parse().unwrap_or(0);
+        let insert_handle = Handle::new(handle_u64);
+        if app.reject_locked_edit(i, insert_handle) {
+            return Some(Task::none());
+        }
+        match app.tabs[i].scene.session.document.get_entity(insert_handle) {
+            Some(document::EntityType::Insert(ins)) => {
+                // Evaluated INSERTs point at anonymous geometry variants.
+                // Their authoring graph belongs to the original definition.
+                let doc = &app.tabs[i].scene.session.document;
+                doc.dynamic_definition_for_insert(insert_handle)
+                    .and_then(|definition| {
+                        doc.block_records.iter().find(|br| br.handle == definition)
+                    })
+                    .map(|br| br.name.clone())
+                    .unwrap_or_else(|| ins.block_name.clone())
+            }
+            _ => {
+                app.command_line.push_error(
+                    crate::t!("BEDIT: selected object is not a block reference.")
+                        .as_ref(),
+                );
+                return Some(Task::none());
+            }
+        }
+    };
+
+    // Resolve the block record; reject external references (xrefs).
+    let (br_handle, is_xref) =
+        match app.tabs[i].scene.session.document.block_records.get(&block_name) {
+            Some(br) => (br.handle, br.flags.is_xref || br.flags.is_xref_overlay),
+            None => {
+                app.command_line.push_error(
+                    crate::tf!("BEDIT: block \"{}\" not found.", block_name).as_ref(),
+                );
+                return Some(Task::none());
+            }
+        };
+    if is_xref {
+        app.command_line.push_error(
+            crate::t!("BEDIT: cannot edit an external reference (xref).").as_ref(),
+        );
+        return Some(Task::none());
+    }
+    if let Some(session) = app.tabs[i].active_block_edit_session() {
+        if session.br_handle == br_handle {
+            return Some(Task::none());
+        }
+        return Some(app.request_block_edit_close(
+            i,
+            crate::app::block_editor::BlockEditContinuation::Switch(block_name),
+        ));
+    }
+
+    app.start_block_edit_session(i, block_name, br_handle, None);
+    Some(app.finish_dispatch(command_text))
+}
+
+inventory::submit!(crate::app::commands::AppCommandPrefix {
+    prefix: "BEDIT_BEGIN:",
+    start: start_bedit_begin_args,
+});
+
+inventory::submit!(crate::app::commands::AppCommandPrefix {
+    prefix: "BEDIT_OPEN:",
+    start: start_bedit_begin_args,
 });

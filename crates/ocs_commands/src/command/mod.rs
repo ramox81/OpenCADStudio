@@ -2281,14 +2281,8 @@ pub trait CadCommand: Send {
         None
     }
 
-    /// Constrain the cursor to a construction axis for this step.
-    fn cursor_axis(&self) -> Option<(DVec3, DVec3)> {
-        None
-    }
-
-    /// Override the model-space plane onto which viewport cursor rays are
-    /// projected for this command step.
-    fn cursor_plane(&self) -> Option<(DVec3, DVec3)> {
+    /// An axis or plane a command holds the cursor to.
+    fn cursor_constraint(&self) -> Option<&dyn CursorConstraint> {
         None
     }
 
@@ -2303,13 +2297,15 @@ pub trait CadCommand: Send {
     /// Called when the user left-clicks in the viewport (point pick).
     fn on_point(&mut self, pt: DVec3) -> CmdResult;
 
-    /// Opt in only while a point input selects an existing point feature.
-    fn wants_point_pick_context(&self) -> bool {
-        false
+    /// Commands that place against the scene: whether they want the point-pick context and receive it.
+    fn scene_placement(&self) -> Option<&dyn ScenePlacement> {
+        None
     }
 
-    /// Refreshed for each point input so zoom and viewport changes are reflected.
-    fn set_point_pick_context(&mut self, _context: Option<PointPickContext>) {}
+    /// [`Self::scene_placement`], for the steps that change the command.
+    fn scene_placement_mut(&mut self) -> Option<&mut dyn ScenePlacement> {
+        None
+    }
 
     /// Placing a block: the scene the placement measures against and the insertion anchor Ctrl cycles.
     fn insert_placement_mut(&mut self) -> Option<&mut dyn InsertPlacement> {
@@ -2429,10 +2425,10 @@ pub trait CadCommand: Send {
         CmdResult::Cancel
     }
 
-    /// Host callback after `|v0| CmdResult::Edit(DocumentEdit::CommitLiveEntity(v0))`: records the handle the
-    /// new live entity was assigned so later `UpdateLiveEntity` results can
-    /// target it.
-    fn set_live_handle(&mut self, _handle: Handle) {}
+    /// What the host tells a running command about its results once they are in the drawing: replaced and committed handles, a PEDIT applied, an undone step, a live entity's handle.
+    fn document_feedback_mut(&mut self) -> Option<&mut dyn DocumentFeedback> {
+        None
+    }
 
     /// Picking a domain object by a point near it rather than by its wires (MEASUREGEOM's object mode).
     fn object_point_pick(&self) -> Option<&dyn ObjectPointPick> {
@@ -2443,29 +2439,6 @@ pub trait CadCommand: Send {
     fn object_point_pick_mut(&mut self) -> Option<&mut dyn ObjectPointPick> {
         None
     }
-
-    /// Called after `|v0, v1| CmdResult::Edit(DocumentEdit::ReplaceEntity(v0, v1))` is applied to the document.
-    /// `old` is the erased handle; `new_handles` are the handles assigned to the replacement entities.
-    /// Commands that stay active across replaces should update their internal snapshots here.
-    fn on_entity_replaced(&mut self, _old: Handle, _new_handles: &[Handle]) {}
-
-    /// Called after `|v0| CmdResult::Edit(DocumentEdit::CommitEntity(v0))` / `CommitEntities` added
-    /// entities while the command stays active, with the entities as stored
-    /// (fresh handles). Commands that pick from a snapshot add them here so
-    /// their own results can be hovered and picked next. (#673)
-    fn on_entities_committed(&mut self, _entities: &[document::EntityType]) {}
-
-    /// Batch counterpart of `on_entity_replaced` for `ReplaceManyContinue`.
-    /// The default forwards each pair; commands with derived caches override
-    /// it to rebuild once per batch.
-    fn on_entities_replaced(&mut self, replacements: &[(Handle, Vec<Handle>)]) {
-        for (old, new_handles) in replacements {
-            self.on_entity_replaced(*old, new_handles);
-        }
-    }
-
-    /// Called after a PEDIT operation changed its target.
-    fn on_pedit_applied(&mut self) {}
 
     /// Selection boxes and windows a command draws itself: drag boxes, empty clicks and point-picked windows (TRIM, EXTEND, STRETCH).
     fn drag_selection(&self) -> Option<&dyn DragSelection> {
@@ -2492,11 +2465,14 @@ pub trait CadCommand: Send {
         None
     }
 
-    /// Preview wires that must survive generic command-preview refreshes such
-    /// as snap-dwell ticks. Transient hover candidates remain supplied by
-    /// `on_hover_entity` on viewport moves.
-    fn persistent_preview_wires(&self) -> Vec<WireModel> {
-        vec![]
+    /// Previews beyond the rubber band: wires kept between steps, entities drawn as they would commit, and handles hidden meanwhile.
+    fn preview_extras(&self) -> Option<&dyn PreviewExtras> {
+        None
+    }
+
+    /// [`Self::preview_extras`], for the steps that change the command.
+    fn preview_extras_mut(&mut self) -> Option<&mut dyn PreviewExtras> {
+        None
     }
 
     /// Every change the command makes while it runs is one undo step: the
@@ -2560,26 +2536,6 @@ pub trait CadCommand: Send {
             }
         }
         self.on_preview_wires(pt)
-    }
-
-    /// Entities the host draws as the live preview, tessellated like the
-    /// drawing's own (arcs, text, linetypes and all). Commands whose preview
-    /// changes an entity's shape return edited copies of it here.
-    fn preview_entities(&mut self, _document: &document::Document, _pt: DVec3) -> Vec<EntityType> {
-        Vec::new()
-    }
-
-    /// True when `on_preview_wires` already supplies the transformed geometry
-    /// for `preview_entities`, so the host can skip re-tessellating them.
-    fn preview_wires_replace_entities(&self) -> bool {
-        false
-    }
-
-    /// Source entities replaced by the current live preview. The host removes
-    /// these from the resident render until the command commits or cancels.
-    /// Commands such as COPY keep their sources visible and use the default.
-    fn preview_hidden_handles(&self) -> &[Handle] {
-        &[]
     }
 
     /// What kind of input the current step expects from the command line.
@@ -2807,17 +2763,97 @@ pub trait CadCommand: Send {
     /// it (a lot line's in its site). Default: no-op.
     fn inject_picked_from(&mut self, _document: &document::Document) {}
 
-    /// The host undid one document step on the command's behalf
-    /// (`CmdResult::UndoDocument`) and the command stays active. Commands
-    /// that cache document entities (FILLET, CHAMFER) refresh them here so
-    /// the next pick sees the restored geometry. Default: no-op.
-    fn on_document_undone(&mut self, _document: &document::Document) {}
-
     /// Dynamic input: what the boxes beside the cursor ask for and show at this step.
     fn dynamic_input(&self) -> Option<&dyn DynamicInput> {
         None
     }
 
+}
+
+/// Previews beyond the rubber band: wires kept between steps, entities drawn as they would commit, and handles hidden meanwhile.
+/// A command without it answers `None` from [`CadCommand::preview_extras`].
+pub trait PreviewExtras {
+    /// Preview wires that must survive generic command-preview refreshes such
+    /// as snap-dwell ticks. Transient hover candidates remain supplied by
+    /// `on_hover_entity` on viewport moves.
+    fn persistent_preview_wires(&self) -> Vec<WireModel> {
+        vec![]
+    }
+    /// Entities the host draws as the live preview, tessellated like the
+    /// drawing's own (arcs, text, linetypes and all). Commands whose preview
+    /// changes an entity's shape return edited copies of it here.
+    fn preview_entities(&mut self, _document: &document::Document, _pt: DVec3) -> Vec<EntityType> {
+        Vec::new()
+    }
+    /// True when `on_preview_wires` already supplies the transformed geometry
+    /// for `preview_entities`, so the host can skip re-tessellating them.
+    fn preview_wires_replace_entities(&self) -> bool {
+        false
+    }
+    /// Source entities replaced by the current live preview. The host removes
+    /// these from the resident render until the command commits or cancels.
+    /// Commands such as COPY keep their sources visible and use the default.
+    fn preview_hidden_handles(&self) -> &[Handle] {
+        &[]
+    }
+}
+
+/// An axis or plane a command holds the cursor to.
+/// A command without it answers `None` from [`CadCommand::cursor_constraint`].
+pub trait CursorConstraint {
+    /// Constrain the cursor to a construction axis for this step.
+    fn cursor_axis(&self) -> Option<(DVec3, DVec3)> {
+        None
+    }
+    /// Override the model-space plane onto which viewport cursor rays are
+    /// projected for this command step.
+    fn cursor_plane(&self) -> Option<(DVec3, DVec3)> {
+        None
+    }
+}
+
+/// Commands that place against the scene: whether they want the point-pick context and receive it.
+/// A command without it answers `None` from [`CadCommand::scene_placement`].
+pub trait ScenePlacement {
+    /// Opt in only while a point input selects an existing point feature.
+    fn wants_point_pick_context(&self) -> bool {
+        false
+    }
+    /// Refreshed for each point input so zoom and viewport changes are reflected.
+    fn set_point_pick_context(&mut self, _context: Option<PointPickContext>) {}
+}
+
+/// What the host tells a running command about its results once they are in the drawing: replaced and committed handles, a PEDIT applied, an undone step, a live entity's handle.
+/// A command without it answers `None` from [`CadCommand::document_feedback`].
+pub trait DocumentFeedback {
+    /// Host callback after `|v0| CmdResult::Edit(DocumentEdit::CommitLiveEntity(v0))`: records the handle the
+    /// new live entity was assigned so later `UpdateLiveEntity` results can
+    /// target it.
+    fn set_live_handle(&mut self, _handle: Handle) {}
+    /// Called after `|v0, v1| CmdResult::Edit(DocumentEdit::ReplaceEntity(v0, v1))` is applied to the document.
+    /// `old` is the erased handle; `new_handles` are the handles assigned to the replacement entities.
+    /// Commands that stay active across replaces should update their internal snapshots here.
+    fn on_entity_replaced(&mut self, _old: Handle, _new_handles: &[Handle]) {}
+    /// Called after `|v0| CmdResult::Edit(DocumentEdit::CommitEntity(v0))` / `CommitEntities` added
+    /// entities while the command stays active, with the entities as stored
+    /// (fresh handles). Commands that pick from a snapshot add them here so
+    /// their own results can be hovered and picked next. (#673)
+    fn on_entities_committed(&mut self, _entities: &[document::EntityType]) {}
+    /// Batch counterpart of `on_entity_replaced` for `ReplaceManyContinue`.
+    /// The default forwards each pair; commands with derived caches override
+    /// it to rebuild once per batch.
+    fn on_entities_replaced(&mut self, replacements: &[(Handle, Vec<Handle>)]) {
+        for (old, new_handles) in replacements {
+            self.on_entity_replaced(*old, new_handles);
+        }
+    }
+    /// Called after a PEDIT operation changed its target.
+    fn on_pedit_applied(&mut self) {}
+    /// The host undid one document step on the command's behalf
+    /// (`CmdResult::UndoDocument`) and the command stays active. Commands
+    /// that cache document entities (FILLET, CHAMFER) refresh them here so
+    /// the next pick sees the restored geometry. Default: no-op.
+    fn on_document_undone(&mut self, _document: &document::Document) {}
 }
 
 /// Tangent and deferred-tangent input: a pick on a curve the point is tangent to, and the previews it drives.
