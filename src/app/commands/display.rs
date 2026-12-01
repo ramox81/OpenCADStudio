@@ -343,7 +343,7 @@ impl OpenCADStudio {
             }
 
             "ULAYERS" => self.open_underlay_layers_dialog(i),
-            "CREATEPOINTGROUP" => self.open_point_group_window(),
+            "CREATEPOINTGROUP" => self.open_point_group_window(None),
             "CREATEPOINTSFROMCORRIDOR" => self.start_corridor_points(),
             "CREATESURFACE" => self.open_create_surface(crate::ui::window::surface_dialogs::Purpose::Create),
             "CREATEDETACHEDGRADINGSURF" => self.start_detached_grading_surface(),
@@ -366,10 +366,6 @@ impl OpenCADStudio {
                 }
                 _ => self.command_line.push_error(&crate::t!("Coordinate transformations must be enabled for this command.")),
             },
-            "RECAP" | "SYNCPVIEWPORTS" => {
-                self.command_line
-                    .push_info(crate::tf!("{cmd}: not yet implemented.").as_ref());
-            }
 
             _ => return None,
         }
@@ -3926,9 +3922,8 @@ inventory::submit!(crate::app::commands::AppCommandStart {
     start: start_next_step,
 });
 
-fn start_open_command(app: &mut OpenCADStudio, command_text: &str, _i: usize) -> Option<Task<Message>> {
-    app.palettes.points_menu.open = !app.palettes.points_menu.open;
-    Some(app.finish_dispatch(command_text))
+fn start_open_command(app: &mut OpenCADStudio, _command_text: &str, _i: usize) -> Option<Task<Message>> {
+    Some(app.toggle_points_pallet())
 }
 
 inventory::submit!(crate::app::commands::AppCommandStart {
@@ -4139,6 +4134,18 @@ fn start_pending_points(app: &mut OpenCADStudio, command_text: &str, _i: usize) 
 inventory::submit!(crate::app::commands::AppCommandMatch {
     matches: |cmd| crate::ui::points_menu::is_pending(cmd) || crate::modules::civil::SURFACES_PENDING.contains(&cmd),
     start: start_pending_points,
+});
+
+fn start_recap(app: &mut OpenCADStudio, command_text: &str, _i: usize) -> Option<Task<Message>> {
+    let cmd = command_text;
+    app.command_line
+        .push_info(crate::tf!("{cmd}: not yet implemented.").as_ref());
+    Some(app.finish_dispatch(command_text))
+}
+
+inventory::submit!(crate::app::commands::AppCommandStart {
+    names: &["RECAP"],
+    start: start_recap,
 });
 
 #[cfg(test)]
