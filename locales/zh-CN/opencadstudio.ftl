@@ -772,8 +772,6 @@ common =
     .byblock = 按块
     .bycolor = 按颜色
     .bylayer = 随层
-    .convtosurface-converted-n-solid-s-to-surface-s = CONVTOSURFACE:将__ocs_fmt_0__固态转换为地表.
-    .convtosurface-select-a-solid-created-this-sess = CONVTOSURFACE:选择创建此会话的固件 。
     .coords-mode-label = COORDS = __ocs_fmt_0__ (__ocs_fmt_1__)
     .copy-specify-destination-count-copies-so-far-a = COPY  指定目标点  [已复制 __ocs_arg_count__ 个 | 阵列 | Enter=完成 | 基点 __ocs_arg_bx__,__ocs_arg_by__]：
     .cancel = 取消
@@ -958,8 +956,8 @@ common =
     .importobj-imported-file-stem-as-mesh = IMPORTOBJ:以网格方式导入"__ocs_fmt_0__".
     .importobj-target-drawing-was-closed = IMPORTOBJ:目标绘图被关闭。
     .importobj-error = IMPORTOBJ:__ocs_fmt_0__ 时间轴:
-    .interfere-created-an-interference-solid-from-t = INTERFERE: 由重叠产生一个固态的干扰 。
-    .interfere-select-exactly-two-solids-created-th = INTERFERE:选择创建此会话的正中两个固件 。
+    .interfere-created-n-interference-solid-s = INTERFERE：已创建 __ocs_fmt_0__ 个干涉实体。
+    .interfere-select-at-least-two-solids-created-t = INTERFERE：请选择本次会话中创建的至少两个实体。
     .interfere-the-selected-solids-do-not-overlap = INTERFERE: 选定的固体不相重叠 。
     .import = 导入
     .inches = 英寸
@@ -10912,6 +10910,7 @@ civil-cmd =
     .surf-pc-list-pick = Select Point Cloud:
     .surf-dem-asc = ESRI ASCII Grid (*.asc)
     .surf-dem-txt = ESRI ASCII Grid (*.txt)
+    .surf-dem-adf = ESRI Binary Grid (*.adf)
     .surf-dem-usgs = USGS DEM (*.dem)
     .surf-dem-tif = GEOTIFF (*.tif)
     .surf-dem-unreadable = Unable to read the DEM file: __ocs_fmt_0__
