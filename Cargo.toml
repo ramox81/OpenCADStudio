@@ -692,4 +692,4 @@ path = "tests/entity_roundtrip.rs"
 # Grid and volume surfaces (hakanaktt/acadrust#840); drop once the
 # document pin carries it.
 [patch."https://github.com/hakanaktt/acadrust.git"]
-acadrust = { git = "https://github.com/ramox81/cadcodec.git", rev = "9185bb40ebf6f9daee51010eb02cc424e7525071" }
+acadrust = { git = "https://github.com/ramox81/cadcodec.git", rev = "664079aea616a5e1bba1364cd5092d570b8638cb" }
