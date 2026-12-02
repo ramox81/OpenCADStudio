@@ -689,7 +689,7 @@ name = "entity_roundtrip"
 path = "tests/entity_roundtrip.rs"
 
 
-# Grids kept in a file beside the drawing (hakanaktt/acadrust#888, on the
+# Grids kept in a file beside the drawing (hakanaktt/acadrust#888 and #889, on the
 # document pin); drop once the document pin carries it.
 [patch."https://github.com/hakanaktt/acadrust.git"]
-acadrust = { git = "https://github.com/ramox81/cadcodec.git", rev = "15e75ff540cb4876db4c828824f9e10819627185" }
+acadrust = { git = "https://github.com/ramox81/cadcodec.git", rev = "cbbd674daeeb430c1eb63bcf2f408b529ddd804a" }
