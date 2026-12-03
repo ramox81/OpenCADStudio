@@ -6,6 +6,7 @@ use std::sync::{Mutex, OnceLock};
 
 use lisp_core::{Env, LispError, Symbol, Value};
 
+use crate::activex_block;
 use crate::activex_dim;
 use crate::activex_mtext;
 use crate::activex_table;
@@ -386,10 +387,13 @@ pub fn vlax_collection_items(br: &mut dyn CadBridge, handle: u64) -> Result<Vec<
             .into_iter()
             .map(|n| Value::VlaObject(intern_table_item(TableItemKind::Layout, &n)))
             .collect()),
-        _ => Err(LispError::Cad(format!(
-            "ActiveX object {} is not an iterable collection",
-            object_label(br, handle)
-        ))),
+        _ => match lookup_table_item(handle) {
+            Some(item) if matches!(item.kind, TableItemKind::Block) => activex_block::items(br, &item.name),
+            _ => Err(LispError::Cad(format!(
+                "ActiveX object {} is not an iterable collection",
+                object_label(br, handle)
+            ))),
+        },
     }
 }
 
@@ -551,6 +555,11 @@ fn get_table_item_property(
 ) -> Result<Value, LispError> {
     if activex_items::has_property(&item.kind, prop_upper, false) {
         return activex_items::get_property(br, item, prop_upper);
+    }
+    if matches!(item.kind, TableItemKind::Block) {
+        if let Some(value) = activex_block::get_property(br, &item.name, prop_upper) {
+            return value;
+        }
     }
     match item.kind {
         TableItemKind::Layer => {
@@ -1262,6 +1271,7 @@ pub fn vlax_invoke_method(
                     }),
                 }
             }
+            "ADD" => activex_block::add(br, extra),
             _ => Err(LispError::Cad(format!(
                 "ActiveX method '{}' is not supported on IAcadBlocks",
                 method_upper
@@ -1295,6 +1305,11 @@ pub fn vlax_invoke_method(
             ))),
         },
         _ => {
+            if let Some(item) = lookup_table_item(handle) {
+                if matches!(item.kind, TableItemKind::Block) {
+                    return activex_block::invoke(br, handle, &item, method_upper, extra);
+                }
+            }
             if is_synthetic_vla_handle(handle) {
                 return Err(LispError::Cad(format!(
                     "ActiveX method '{}' is not supported on {}",
@@ -1307,7 +1322,7 @@ pub fn vlax_invoke_method(
     }
 }
 
-fn invoke_space_method(
+pub(crate) fn invoke_space_method(
     br: &mut dyn CadBridge,
     space_handle: u64,
     method_upper: &str,
@@ -1568,9 +1583,9 @@ fn invoke_entity_method(
             for (code, val) in &mut moved {
                 if matches!(*code, 10 | 11 | 12 | 13 | 14 | 15) {
                     if let DxfValue::Point(pt) = val {
-                        pt[0] += dx;
-                        pt[1] += dy;
-                        pt[2] += dz;
+                        *pt = map_point_group(&etype, *code, *pt, |p| {
+                            [p[0] + dx, p[1] + dy, p[2] + dz]
+                        });
                     }
                 } else if *code == 38 && etype == "LWPOLYLINE" {
                     if let DxfValue::Real(elev) = val {
@@ -1595,10 +1610,11 @@ fn invoke_entity_method(
             for (code, val) in &mut rotated {
                 if matches!(*code, 10 | 11 | 12 | 13 | 14 | 15) {
                     if let DxfValue::Point(pt) = val {
-                        let rx = pt[0] - base[0];
-                        let ry = pt[1] - base[1];
-                        pt[0] = base[0] + rx * c - ry * s;
-                        pt[1] = base[1] + rx * s + ry * c;
+                        *pt = map_point_group(&etype, *code, *pt, |p| {
+                            let rx = p[0] - base[0];
+                            let ry = p[1] - base[1];
+                            [base[0] + rx * c - ry * s, base[1] + rx * s + ry * c, p[2]]
+                        });
                     }
                 } else if *code == 50 || (*code == 51 && etype == "ARC") {
                     if let DxfValue::Real(a) = val {
@@ -1622,9 +1638,9 @@ fn invoke_entity_method(
             for (code, val) in &mut scaled {
                 if matches!(*code, 10 | 11 | 12 | 13 | 14 | 15) {
                     if let DxfValue::Point(pt) = val {
-                        pt[0] = base[0] + (pt[0] - base[0]) * sf;
-                        pt[1] = base[1] + (pt[1] - base[1]) * sf;
-                        pt[2] = base[2] + (pt[2] - base[2]) * sf;
+                        *pt = map_point_group(&etype, *code, *pt, |p| {
+                            std::array::from_fn(|i| base[i] + (p[i] - base[i]) * sf)
+                        });
                     }
                 } else if *code == 40 && matches!(etype.as_str(), "CIRCLE" | "ARC" | "TEXT" | "MTEXT" | "ATTDEF") {
                     if let DxfValue::Real(r) = val {
@@ -1636,6 +1652,7 @@ fn invoke_entity_method(
                     }
                 }
             }
+            crate::activex_attdef::scale_width(&mut scaled, &etype, sf.abs());
             br.ent_mod(&scaled).map_err(LispError::Cad)?;
             Ok(Value::Nil)
         }
@@ -1673,7 +1690,7 @@ fn invoke_entity_method(
             for (code, val) in &mut mirrored {
                 if matches!(*code, 10 | 11 | 12 | 13 | 14 | 15) {
                     if let DxfValue::Point(pt) = val {
-                        *pt = reflect_pt(*pt);
+                        *pt = map_point_group(&etype, *code, *pt, reflect_pt);
                     }
                 } else if *code == 42 && etype == "LWPOLYLINE" {
                     if let DxfValue::Real(b) = val {
@@ -1734,7 +1751,7 @@ fn invoke_entity_method(
             for (code, val) in &mut transformed {
                 if matches!(*code, 10 | 11 | 12 | 13 | 14 | 15) {
                     if let DxfValue::Point(pt) = val {
-                        *pt = xform_pt(*pt);
+                        *pt = map_point_group(&etype, *code, *pt, xform_pt);
                     }
                 } else if *code == 40 && matches!(etype.as_str(), "CIRCLE" | "ARC" | "TEXT" | "MTEXT" | "ATTDEF") {
                     if let DxfValue::Real(r) = val {
@@ -1782,6 +1799,7 @@ fn invoke_entity_method(
                     set_dxf_code(&mut transformed, 51, DxfValue::Real(new_ea));
                 }
             }
+            crate::activex_attdef::scale_width(&mut transformed, &etype, scale_x);
             br.ent_mod(&transformed).map_err(LispError::Cad)?;
             Ok(Value::Nil)
         }
@@ -1887,7 +1905,57 @@ fn expand_arc_bbox(
     }
 }
 
+/// Maps one of the point groups 10 to 15 of an object. The end tangents of a
+/// spline and the sides of a wipeout are directions: they turn and scale with
+/// the object but do not move. The size and boundary of a wipeout are given in
+/// its own coordinates and stay.
+fn map_point_group(
+    etype: &str,
+    code: i16,
+    pt: [f64; 3],
+    map: impl Fn([f64; 3]) -> [f64; 3],
+) -> [f64; 3] {
+    match (etype, code) {
+        ("WIPEOUT", 13 | 14) => pt,
+        ("WIPEOUT", 11 | 12) | ("SPLINE", 12 | 13) => {
+            let (origin, end) = (map([0.0; 3]), map(pt));
+            std::array::from_fn(|i| end[i] - origin[i])
+        }
+        _ => map(pt),
+    }
+}
+
+/// The corners of the area a wipeout covers.
+fn wipeout_outline(records: &[(i16, DxfValue)]) -> Vec<[f64; 3]> {
+    let corner = dxf_pt(records, 10).unwrap_or([0.0; 3]);
+    let u = dxf_pt(records, 11).unwrap_or([0.0; 3]);
+    let v = dxf_pt(records, 12).unwrap_or([0.0; 3]);
+    let size = dxf_pt(records, 13).unwrap_or([1.0, 1.0, 0.0]);
+    let clipped = dxf_f64(records, 280).unwrap_or(0.0) != 0.0
+        && dxf_f64(records, 71).unwrap_or(0.0) == 2.0
+        && dxf_f64(records, 290).unwrap_or(0.0) == 0.0;
+    let mut ring: Vec<[f64; 2]> = Vec::new();
+    if clipped {
+        ring.extend(records.iter().filter_map(|(c, v)| match v {
+            DxfValue::Point(p) if *c == 14 => Some([p[0] + size[0] * 0.5, size[1] * 0.5 - p[1]]),
+            _ => None,
+        }));
+    }
+    if ring.is_empty() {
+        ring = vec![
+            [0.0, 0.0],
+            [size[0], 0.0],
+            [size[0], size[1]],
+            [0.0, size[1]],
+        ];
+    }
+    ring.iter()
+        .map(|[x, y]| std::array::from_fn(|i| corner[i] + u[i] * x + v[i] * y))
+        .collect()
+}
+
 pub fn compute_entity_bbox(records: &[(i16, DxfValue)]) -> ([f64; 3], [f64; 3]) {
+    let records = crate::activex_attdef::own_groups(records);
     let etype = dxf_str(records, 0).unwrap_or("").to_ascii_uppercase();
     let mut min = [f64::INFINITY; 3];
     let mut max = [f64::NEG_INFINITY; 3];
@@ -1948,6 +2016,19 @@ pub fn compute_entity_bbox(records: &[(i16, DxfValue)]) -> ([f64; 3], [f64; 3]) 
                             }
                         }
                     }
+                }
+            }
+        }
+        "WIPEOUT" => {
+            for p in wipeout_outline(records) {
+                expand_bbox(&mut min, &mut max, p);
+            }
+        }
+        // The curve lies inside its control points; the tangents (12, 13) are no points.
+        "SPLINE" => {
+            for (c, v) in records {
+                if let (10 | 11, DxfValue::Point(pt)) = (*c, v) {
+                    expand_bbox(&mut min, &mut max, *pt);
                 }
             }
         }
@@ -2032,7 +2113,10 @@ pub fn vlax_property_available_p(
                         }
                     }
                     TableItemKind::Block | TableItemKind::Layout => {
-                        !check_writable && matches!(prop_upper, "NAME" | "OBJECTNAME" | "DOCUMENT")
+                        !check_writable
+                            && (matches!(prop_upper, "NAME" | "OBJECTNAME" | "DOCUMENT")
+                                || (matches!(item.kind, TableItemKind::Block)
+                                    && activex_block::has_property(prop_upper)))
                     }
                 };
             }
@@ -2133,9 +2217,13 @@ pub fn vlax_method_applicable_p(br: &dyn CadBridge, handle: u64, method_upper: &
                 | "ADDDIMROTATED"
                 | "INSERTBLOCK"
         ),
-        VLA_LAYERS => matches!(method_upper, "ITEM" | "ADD"),
-        VLA_LINETYPES | VLA_BLOCKS | VLA_LAYOUTS => method_upper == "ITEM",
+        VLA_LAYERS | VLA_BLOCKS => matches!(method_upper, "ITEM" | "ADD"),
+        VLA_LINETYPES | VLA_LAYOUTS => method_upper == "ITEM",
         _ => {
+            if let Some(item) = lookup_table_item(handle) {
+                return matches!(item.kind, TableItemKind::Block)
+                    && activex_block::has_method(&item.name, method_upper);
+            }
             if is_synthetic_vla_handle(handle) {
                 return false;
             }

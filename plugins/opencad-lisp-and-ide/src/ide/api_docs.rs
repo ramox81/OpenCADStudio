@@ -22,6 +22,7 @@ Minimum DXF Codes by Entity:
 • TEXT:       (0 . \"TEXT\") (1 . \"str\") (10 x y z) (40 . height) [(50 . rot_rad)]
 • MTEXT:      (0 . \"MTEXT\") (1 . \"str\") (10 x y z) (40 . height) [(50 . rot_rad)]
 • ATTDEF:     (0 . \"ATTDEF\") (1 . \"default\") (2 . \"TAG\") (3 . \"prompt\") (10 x y z) (40 . height) [(70 . flags) (72 . h) (74 . v) (11 x y z) (280 . lock)]
+              several lines: then (71 . 4) (101 . \"Embedded Object\") (41 . width) (1 . \"text\")
 • POINT:      (0 . \"POINT\") (10 x y z)
 • SOLID:      (0 . \"SOLID\") (10 p1) (11 p2) (12 p3) (13 p4)
 • INSERT:     (0 . \"INSERT\") (2 . \"BLOCK\") (10 x y z) [(41 . sx) (42 . sy) (50 . rot_rad)]
@@ -94,7 +95,7 @@ pub const API_DOCS: &[ApiDoc] = &[
     ApiDoc {
         name: "entnext",
         signature: "(entnext [ename]) -> ename | nil",
-        description: "Returns the first non-deleted entity name in the drawing, or the entity following the specified ename.",
+        description: "Returns the first non-deleted entity name in the drawing, or the entity following the specified ename. From a block definition (tblobjname, or group -2 of its tblsearch record) it goes through the entities of the block and ends with nil.",
         snippet: "(setq cur (entnext))\n(while cur\n  (princ (cdr (assoc 0 (entget cur))))\n  (setq cur (entnext cur))\n)\n",
         category: "CAD Database",
         dxf_summary: None,
