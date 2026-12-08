@@ -698,4 +698,4 @@ rfd = "0.18"
 rfd_android = { path = "crates/rfd_android" }
 
 [patch."https://github.com/hakanaktt/acadrust.git"]
-acadrust = { git = "https://github.com/ramox81/cadcodec.git", rev = "222041dd953974a0fcde76d53a9f737ccdc89ed7" }
+acadrust = { git = "https://github.com/ramox81/cadcodec.git", rev = "3d3ca3612391a1688483856551d3aa424e35b9e1" }
