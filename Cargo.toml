@@ -240,10 +240,10 @@ winit = { git = "https://github.com/HakanSeven12/winit.git", rev = "de4ce85bb064
 
 
 # Temporary: the codec pin plus its feature line writer into the template's
-# site, closed lines and lines crossing themselves (acadrust #1339) until
+# site, closed lines and lines crossing themselves (acadrust #1339, #1349) until
 # the document pin moves past it.
 [patch."https://github.com/hakanaktt/acadrust.git"]
-acadrust = { git = "https://github.com/ramox81/cadcodec.git", rev = "5e427d411299581c5c8a2adbab00ee6e3ec303bd" }
+acadrust = { git = "https://github.com/ramox81/cadcodec.git", rev = "98138a58b3daae0756af9c595f281294cf39384c" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 mimalloc = { version = "0.1", default-features = false }
